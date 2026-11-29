@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token Radar — Peer-Calibrated Pre-Token Valuation &amp; Costed Farm Workbench</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-brand">
+      <div class="brand-mark" aria-hidden="true">TR</div>
+      <div>
+        <h1>Token Radar Workbench</h1>
+        <p class="brand-sub" id="metaSubtitle">Loading sealed DefiLlama snapshot…</p>
+      </div>
+    </div>
+    <div class="topbar-badges" id="topbarBadges"></div>
+  </header>
+
+  <section class="integrity-strip" id="integrityStrip" aria-label="Snapshot Accounting and Held-Out Audit"></section>
+
+  <main class="workbench" id="workbench">
+    <section class="panel panel-board" aria-label="Ranked Pre-Token Board">
+      <div class="panel-head">
+        <h2>Ranked Pre-Token Board</h2>
+        <span class="count-pill" id="boardCountPill">0 / 0</span>
+      </div>
+      <div class="filter-controls" id="filterControls">
+        <div class="filter-row">
+          <input type="search" id="searchInput" class="ctrl-input" placeholder="Search protocol, slug, category, chain…" aria-label="Search protocols">
+          <select id="sortSelect" class="ctrl-select" aria-label="Sort rows">
+            <option value="rank">Sort: Implied Value</option>
+            <option value="hourly">Sort: Net $/hr</option>
+            <option value="odds">Sort: 1Y Launch Odds</option>
+            <option value="tvl">Sort: TVL</option>
+            <option value="growth">Sort: 7d Growth</option>
+          </select>
+        </div>
+        <div class="filter-row">
+          <select id="categorySelect" class="ctrl-select" aria-label="Filter by category"></select>
+          <select id="chainSelect" class="ctrl-select" aria-label="Filter by chain"></select>
+        </div>
+        <div class="pill-bar">
+          <div class="seg-group" id="scopeGroup" role="group" aria-label="Scope filter"></div>
+          <div class="seg-group" id="verdictGroup" role="group" aria-label="Verdict filter"></div>
+          <button type="button" class="reset-btn" id="resetFiltersBtn">Reset</button>
+        </div>
+      </div>
+      <div class="board-table-wrap">
+        <table class="board-table">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              <th class="col-proto">Protocol</th>
+              <th class="col-imp">Implied</th>
+              <th class="col-odds">1Y %</th>
+              <th class="col-hr">Net $/hr</th>
+              <th class="col-verdict">Verdict</th>
+            </tr>
+          </thead>
+          <tbody id="boardBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-dossier" id="dossierPanel" aria-label="Selected Protocol Dossier"></section>
+
+    <aside class="panel-rail" aria-label="Model Audit, Funnel, and Farm Allocator">
+      <section class="card" id="auditCard"></section>
+      <section class="card" id="funnelCard"></section>
+      <section class="card" id="allocatorCard"></section>
+    </aside>
+  </main>
+
+  <script src="../data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
