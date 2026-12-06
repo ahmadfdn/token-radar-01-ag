@@ -23,6 +23,7 @@ export type DispositionCode =
   | 'board_watchlist'
   | 'board_early'
   | 'live_training'
+  | 'live_non_defi_peer'
   | 'live_no_mcap'
   | 'excluded_category'
   | 'excluded_version_or_wrapper'
@@ -53,6 +54,7 @@ export interface SnapshotAccounting {
   watchlist_total: number;
   live_token_total: number;
   live_training_count: number;
+  live_non_defi_count: number;
   live_no_mcap_count: number;
   excluded_pre_token_total: number;
   excluded_category_count: number;
@@ -65,6 +67,7 @@ export interface SnapshotAccounting {
   buckets: AccountingBucket[];
   excluded_category_breakdown: Array<{ category: string; count: number }>;
   live_training: SnapshotProtocol[];
+  live_all_priced: SnapshotProtocol[];
   all_dated: SnapshotProtocol[];
   board_candidates: Array<{ protocol: SnapshotProtocol; on_watchlist: boolean }>;
   excluded_samples: ExcludedRecord[];
@@ -114,14 +117,26 @@ export function parseSnapshot(rawJson: string): Snapshot {
   };
 }
 
+export function isWrapperOrNonNative(p: SnapshotProtocol): boolean {
+  const cat = p.category ?? 'Uncategorized';
+  return (
+    EXCLUDED_CATEGORIES.has(cat) ||
+    VERSION_SUFFIX_RE.test(p.name) ||
+    WRAPPED_STAKED_RE.test(p.name) ||
+    EXCHANGE_PREFIX_RE.test(p.name)
+  );
+}
+
 export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
   const watchlistSet = new Set<string>(snapshot.watchlist);
   const liveTraining: SnapshotProtocol[] = [];
+  const liveAllPriced: SnapshotProtocol[] = [];
   const allDated: SnapshotProtocol[] = [];
   const boardCandidates: Array<{ protocol: SnapshotProtocol; on_watchlist: boolean }> = [];
   const excludedRecords: ExcludedRecord[] = [];
   const excludedCatMap = new Map<string, number>();
 
+  let liveNonDefiCount = 0;
   let liveNoMcapCount = 0;
   let excludedCategoryCount = 0;
   let excludedVersionWrapperCount = 0;
@@ -142,7 +157,12 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
 
     if (hasRecordedToken(p)) {
       if (p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0) {
-        liveTraining.push(p);
+        liveAllPriced.push(p);
+        if (isWrapperOrNonNative(p)) {
+          liveNonDefiCount++;
+        } else {
+          liveTraining.push(p);
+        }
       } else {
         liveNoMcapCount++;
       }
@@ -200,7 +220,7 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
   }
 
   const total = snapshot.protocols.length;
-  const liveTokenTotal = liveTraining.length + liveNoMcapCount;
+  const liveTokenTotal = liveTraining.length + liveNonDefiCount + liveNoMcapCount;
   const excludedPreTokenTotal =
     excludedCategoryCount + excludedVersionWrapperCount + excludedInferredParentCount;
   const rankedBoardTotal = rankedWatchlistCount + rankedEarlyCount;
@@ -218,17 +238,24 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
   const buckets: AccountingBucket[] = [
     {
       code: 'live_training',
-      label: 'Live-Token Training Peers',
+      label: 'Clean DeFi Valuation Peers',
       count: liveTraining.length,
       pct: pct(liveTraining.length),
-      detail: 'Recorded token with positive market cap and TVL; used for blind held-out valuation fits',
+      detail: 'Native DeFi protocols with positive market cap and TVL used for Huber size-curve fits',
+    },
+    {
+      code: 'live_non_defi_peer',
+      label: 'Live Non-DeFi / Wrapper Peers',
+      count: liveNonDefiCount,
+      pct: pct(liveNonDefiCount),
+      detail: 'Priced CEX, Bridge, Liquid Staking, and versioned tokens separated from native DeFi fit',
     },
     {
       code: 'live_no_mcap',
       label: 'Live Token (No Reported Mcap)',
       count: liveNoMcapCount,
       pct: pct(liveNoMcapCount),
-      detail: 'Carries gecko_id or symbol without mcap_usd; excluded from valuation fit, used in launch-odds curve',
+      detail: 'Carries gecko_id or symbol without mcap_usd; used in launch-odds survival curve',
     },
     {
       code: 'excluded_category',
@@ -273,7 +300,7 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
 
   const excludedSamples = [...excludedRecords]
     .sort((a, b) => b.tvl_usd - a.tvl_usd || a.slug.localeCompare(b.slug))
-    .slice(0, 18);
+    .slice(0, 12);
 
   return {
     as_of: snapshot.as_of,
@@ -283,6 +310,7 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
     watchlist_total: snapshot.watchlist.length,
     live_token_total: liveTokenTotal,
     live_training_count: liveTraining.length,
+    live_non_defi_count: liveNonDefiCount,
     live_no_mcap_count: liveNoMcapCount,
     excluded_pre_token_total: excludedPreTokenTotal,
     excluded_category_count: excludedCategoryCount,
@@ -295,6 +323,7 @@ export function accountForSnapshot(snapshot: Snapshot): SnapshotAccounting {
     buckets,
     excluded_category_breakdown: excludedCategoryBreakdown,
     live_training: liveTraining,
+    live_all_priced: liveAllPriced,
     all_dated: allDated,
     board_candidates: boardCandidates,
     excluded_samples: excludedSamples,

@@ -2,6 +2,7 @@ import type { SnapshotAccounting } from './snapshotAccounting.ts';
 import type {
   LaunchOddsModelResult,
   PeerComp,
+  PeerScatterPoint,
   ValuationModelResult,
   ValuationTermContribution,
 } from './heldOutModelSelection.ts';
@@ -12,6 +13,7 @@ import type { WatchlistCoverageAudit } from './watchlistCoverage.ts';
 
 export interface RankedRadarRow {
   rank: number;
+  rank_range: { low: number; high: number };
   slug: string;
   name: string;
   category: string;
@@ -21,6 +23,7 @@ export interface RankedRadarRow {
   change_7d: number | null;
   listed_at: string | null;
   implied_value_usd: number;
+  odds_adjusted_value_usd: number;
   interval: HonestValuationInterval;
   implied_mcap_to_tvl: number;
   launch_odds: ProtocolLaunchOdds;
@@ -47,6 +50,7 @@ export interface DashboardPayload {
     watchlist_total: number;
     live_token_total: number;
     live_training_count: number;
+    live_non_defi_count: number;
     live_no_mcap_count: number;
     excluded_pre_token_total: number;
     excluded_category_count: number;
@@ -65,17 +69,32 @@ export interface DashboardPayload {
     dated_wf_eval_count: number;
     wf_min_train: number;
     ridge_lambda: number;
+    huber_delta: number;
     baseline_loo_rmse: number;
     baseline_wf_rmse: number;
+    starter_loo_rmse: number;
+    starter_wf_rmse: number;
+    starter_loo_mae_factor: number;
+    starter_wf_mae_factor: number;
+    starter_loo_med_factor: number;
+    starter_wf_med_factor: number;
     final_loo_rmse: number;
     final_loo_mae: number;
+    final_loo_mae_factor: number;
+    final_loo_med_factor: number;
     final_wf_rmse: number;
     final_wf_mae: number;
+    final_wf_mae_factor: number;
+    final_wf_med_factor: number;
+    final_loo_huber: number;
+    final_wf_huber: number;
+    spearman_rho: number;
     kept_terms: string[];
     dropped_terms: string[];
     intercept: number;
     coefficients: Record<string, number>;
     term_audits: ValuationModelResult['term_audits'];
+    peer_scatter: PeerScatterPoint[];
   };
   launch_model: {
     dated_protocol_count: number;
@@ -84,8 +103,10 @@ export interface DashboardPayload {
     baseline_wf_brier: number;
     final_loo_brier: number;
     final_loo_logloss: number;
+    final_loo_auc: number;
     final_wf_brier: number;
     final_wf_logloss: number;
+    final_wf_auc: number;
     kept_terms: string[];
     dropped_terms: string[];
     intercept: number;
@@ -93,7 +114,7 @@ export interface DashboardPayload {
     term_audits: LaunchOddsModelResult['term_audits'];
     survivor_curve: SurvivorCurveSummary;
   };
-  range_honesty: RangeHonestyAudit;
+  range_honesty: Omit<RangeHonestyAudit, 'std_residuals_sorted'>;
   coverage: WatchlistCoverageAudit;
   rows: RankedRadarRow[];
 }
@@ -107,7 +128,7 @@ export function buildDashboardPayload(
   coverage: WatchlistCoverageAudit,
   rows: RankedRadarRow[],
 ): DashboardPayload {
-  const verdictCounts: Record<FarmVerdict, number> = { FARM: 0, WATCH: 0, SKIP: 0 };
+  const verdictCounts: Record<FarmVerdict, number> = { FARM: 0, WATCH: 0, WAIT: 0, SKIP: 0 };
   const catSet = new Set<string>();
   const chainCounts = new Map<string, number>();
 
@@ -124,6 +145,8 @@ export function buildDashboardPayload(
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([c]) => c);
 
+  const { std_residuals_sorted: _omitRes, ...rangeSummary } = rangeHonesty;
+
   return {
     meta: {
       as_of: accounting.as_of,
@@ -139,6 +162,7 @@ export function buildDashboardPayload(
       watchlist_total: accounting.watchlist_total,
       live_token_total: accounting.live_token_total,
       live_training_count: accounting.live_training_count,
+      live_non_defi_count: accounting.live_non_defi_count,
       live_no_mcap_count: accounting.live_no_mcap_count,
       excluded_pre_token_total: accounting.excluded_pre_token_total,
       excluded_category_count: accounting.excluded_category_count,
@@ -157,17 +181,32 @@ export function buildDashboardPayload(
       dated_wf_eval_count: valuationModel.dated_wf_eval_count,
       wf_min_train: valuationModel.wf_min_train,
       ridge_lambda: valuationModel.ridge_lambda,
+      huber_delta: valuationModel.huber_delta,
       baseline_loo_rmse: valuationModel.baseline_loo_rmse,
       baseline_wf_rmse: valuationModel.baseline_wf_rmse,
+      starter_loo_rmse: valuationModel.starter_loo_rmse,
+      starter_wf_rmse: valuationModel.starter_wf_rmse,
+      starter_loo_mae_factor: valuationModel.starter_loo_mae_factor,
+      starter_wf_mae_factor: valuationModel.starter_wf_mae_factor,
+      starter_loo_med_factor: valuationModel.starter_loo_med_factor,
+      starter_wf_med_factor: valuationModel.starter_wf_med_factor,
       final_loo_rmse: valuationModel.final_loo_rmse,
       final_loo_mae: valuationModel.final_loo_mae,
+      final_loo_mae_factor: valuationModel.final_loo_mae_factor,
+      final_loo_med_factor: valuationModel.final_loo_med_factor,
       final_wf_rmse: valuationModel.final_wf_rmse,
       final_wf_mae: valuationModel.final_wf_mae,
+      final_wf_mae_factor: valuationModel.final_wf_mae_factor,
+      final_wf_med_factor: valuationModel.final_wf_med_factor,
+      final_loo_huber: valuationModel.final_loo_huber,
+      final_wf_huber: valuationModel.final_wf_huber,
+      spearman_rho: valuationModel.spearman_rho,
       kept_terms: valuationModel.kept_terms,
       dropped_terms: valuationModel.dropped_terms,
       intercept: valuationModel.intercept,
       coefficients: valuationModel.coefficients,
       term_audits: valuationModel.term_audits,
+      peer_scatter: valuationModel.peer_scatter,
     },
     launch_model: {
       dated_protocol_count: launchModel.dated_protocol_count,
@@ -176,8 +215,10 @@ export function buildDashboardPayload(
       baseline_wf_brier: launchModel.baseline_wf_brier,
       final_loo_brier: launchModel.final_loo_brier,
       final_loo_logloss: launchModel.final_loo_logloss,
+      final_loo_auc: launchModel.final_loo_auc,
       final_wf_brier: launchModel.final_wf_brier,
       final_wf_logloss: launchModel.final_wf_logloss,
+      final_wf_auc: launchModel.final_wf_auc,
       kept_terms: launchModel.kept_terms,
       dropped_terms: launchModel.dropped_terms,
       intercept: launchModel.intercept,
@@ -185,13 +226,12 @@ export function buildDashboardPayload(
       term_audits: launchModel.term_audits,
       survivor_curve: survivorCurve,
     },
-    range_honesty: rangeHonesty,
+    range_honesty: rangeSummary,
     coverage,
     rows,
   };
 }
 
 export function renderDataJs(payload: DashboardPayload): string {
-  // Deterministic single-assignment browser data bundle consumed by dashboard/index.html
   return `window.__TOKEN_RADAR__ = ${JSON.stringify(payload)};\n`;
 }

@@ -2,7 +2,7 @@ import type { SnapshotProtocol } from './snapshotAccounting.ts';
 import type { ProtocolLaunchOdds } from './launchOddsSurvivor.ts';
 import type { HonestValuationInterval } from './rangeHonestyIntervals.ts';
 
-export type FarmVerdict = 'FARM' | 'WATCH' | 'SKIP';
+export type FarmVerdict = 'FARM' | 'WATCH' | 'WAIT' | 'SKIP';
 
 export interface FarmAssumptions {
   season_days: number;
@@ -22,6 +22,7 @@ export interface FarmAssumptions {
   p95_upside_usd: number;
   net_expected_usd: number;
   net_usd_per_hour: number;
+  exit_rule_triggered: boolean;
   dilution_note: string;
 }
 
@@ -205,21 +206,28 @@ export function buildCostedFarmPlan(
   const netExpected = grossExpected - totalCost;
   const hours = profile.workMinutes / 60;
   const netUsdPerHour = netExpected / hours;
+  const netHrRounded = Math.round(netUsdPerHour * 10) / 10;
+  const netHrDisplay = Math.round(netHrRounded);
+
+  const exitRuleTriggered = protocol.change_7d !== null && protocol.change_7d <= -10;
 
   let verdict: FarmVerdict;
   let verdictReason: string;
-  if (netUsdPerHour >= 25 && netExpected >= 15) {
+  if (exitRuleTriggered && ((netUsdPerHour >= 0 && netExpected >= 0) || (onWatchlist && p95Upside >= totalCost * 3.0 && netUsdPerHour >= -20))) {
+    verdict = 'WAIT';
+    verdictReason = `Exit-rule hold: 7d TVL outflow (${protocol.change_7d!.toFixed(1)}%) breaches -10% threshold despite ${netExpected >= 0 ? '+' : ''}$${Math.round(netExpected)} base EV; wait for flow stabilization`;
+  } else if (netUsdPerHour >= 25 && netExpected >= 15) {
     verdict = 'FARM';
-    verdictReason = `Positive net EV (+$${Math.round(netExpected)}, +$${Math.round(netUsdPerHour)}/hr) after $${Math.round(totalCost)} gas+carry drag; strong risk-adjusted airdrop yield`;
+    verdictReason = `Positive net EV (+$${Math.round(netExpected)}, +$${netHrDisplay}/hr) after $${Math.round(totalCost)} gas and carry drag; strong risk-adjusted airdrop yield`;
   } else if (netUsdPerHour >= 0 && netExpected >= 0) {
     verdict = 'WATCH';
-    verdictReason = `Modest positive base EV (+$${Math.round(netExpected)}, +$${Math.round(netUsdPerHour)}/hr) with $${Math.round(p95Upside)} P95 upside; wait for points boost or lower TVL dilution`;
+    verdictReason = `Modest positive base EV (+$${Math.round(netExpected)}, +$${netHrDisplay}/hr) with $${Math.round(p95Upside)} P95 upside; monitor points boost or dilution`;
   } else if (onWatchlist && p95Upside >= totalCost * 3.0 && netUsdPerHour >= -20) {
     verdict = 'WATCH';
-    verdictReason = `Watchlist flagship with near-breakeven base EV ($${Math.round(netExpected)}) but $${Math.round(p95Upside)} P95 tail upside; track TGE or tiered-wallet announcements`;
+    verdictReason = `Watchlist flagship with near-breakeven base EV ($${Math.round(netExpected)}) and $${Math.round(p95Upside)} P95 tail upside; track TGE or tiered announcements`;
   } else {
     verdict = 'SKIP';
-    verdictReason = `Dilution & drag dominate (${fmtUsdShort(protocol.tvl_usd)} TVL, $${Math.round(totalCost)} cost) -> net EV $${Math.round(netExpected)} ($${Math.round(netUsdPerHour)}/hr) on $${capitalTierUsd.toLocaleString('en-US')}`;
+    verdictReason = `Dilution and drag dominate (${fmtUsdShort(protocol.tvl_usd)} TVL, $${Math.round(totalCost)} cost): net EV $${Math.round(netExpected)} ($${netHrDisplay}/hr) on $${capitalTierUsd.toLocaleString('en-US')}`;
   }
 
   let dilutionNote: string;
@@ -239,7 +247,7 @@ export function buildCostedFarmPlan(
   const step2 = `Execute core ${catLabel} activity (~${Math.round(profile.workMinutes * 0.45)} min setup): ${profile.entryAction}.`;
   const step3 = `Hold for ${profile.holdDays} days (~${Math.round(profile.workMinutes * 0.35)} min upkeep, est. $${opportunityCost.toFixed(0)} net carry drag at ${dragPct}% APR): ${profile.ongoingAction}.`;
   const step4 = `Manage dilution & risk: ${dilutionNote}`;
-  const step5 = `Close & evaluate (~${Math.round(profile.workMinutes * 0.2)} min, ${profile.workMinutes} min total): ${profile.exitAction}; verdict ${verdict} at ${netUsdPerHour >= 0 ? '+' : ''}$${Math.round(netUsdPerHour)}/hr net EV (${Math.round(launchOdds.launch_odds_1y * 100)}% 1y peer launch odds).`;
+  const step5 = `Close & evaluate (~${Math.round(profile.workMinutes * 0.2)} min, ${profile.workMinutes} min total): ${profile.exitAction}; verdict ${verdict} at ${netHrDisplay >= 0 ? '+' : ''}$${netHrDisplay}/hr net EV (${Math.round(launchOdds.launch_odds_1y * 100)}% 1y peer launch odds).`;
 
   return {
     verdict,
@@ -262,6 +270,7 @@ export function buildCostedFarmPlan(
       p95_upside_usd: Math.round(p95Upside * 100) / 100,
       net_expected_usd: Math.round(netExpected * 100) / 100,
       net_usd_per_hour: Math.round(netUsdPerHour * 10) / 10,
+      exit_rule_triggered: exitRuleTriggered,
       dilution_note: dilutionNote,
     },
     farm_steps: [step1, step2, step3, step4, step5],

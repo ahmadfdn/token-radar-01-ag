@@ -9,7 +9,7 @@ import {
   selectValuationModel,
 } from './lib/heldOutModelSelection.ts';
 import { buildSurvivorCurve, estimateLaunchOdds1Y } from './lib/launchOddsSurvivor.ts';
-import { buildRangeHonestyAudit, computeHonestInterval } from './lib/rangeHonestyIntervals.ts';
+import { buildRangeHonestyAudit, computeBootstrapRankRanges, computeHonestInterval } from './lib/rangeHonestyIntervals.ts';
 import { buildCostedFarmPlan } from './lib/costedFarmVerdicts.ts';
 import { auditWatchlistAndGate } from './lib/watchlistCoverage.ts';
 import { buildDashboardPayload, renderDataJs } from './lib/dashboardRenderer.ts';
@@ -69,8 +69,8 @@ function main(): void {
   const rangeHonesty = buildRangeHonestyAudit(valuationModel);
 
   // 4. Score every pre-token board candidate deterministically
-  const scored: Omit<RankedRadarRow, 'rank'>[] = accounting.board_candidates.map(
-    ({ protocol, on_watchlist }) => {
+  const scored: Array<Omit<RankedRadarRow, 'rank' | 'rank_range'> & { log10_pred: number; leverage: number }> =
+    accounting.board_candidates.map(({ protocol, on_watchlist }) => {
       const val = scoreValuationProtocol(protocol, valuationModel, asOfMs);
       const interval = computeHonestInterval(val.log10_pred, val.leverage, rangeHonesty);
       const launchOdds = estimateLaunchOdds1Y(protocol, survivorCurve, launchModel, asOfMs);
@@ -78,6 +78,7 @@ function main(): void {
       const peerComps = findPeerComps(protocol, accounting.live_training, 3);
       const impliedMcapToTvl =
         Math.round((interval.p50_usd / Math.max(1, protocol.tvl_usd)) * 100) / 100;
+      const oddsAdjustedValueUsd = Math.max(1, Math.round(interval.p50_usd * launchOdds.launch_odds_1y));
 
       return {
         slug: protocol.slug,
@@ -89,6 +90,7 @@ function main(): void {
         change_7d: protocol.change_7d,
         listed_at: protocol.listed_at,
         implied_value_usd: interval.p50_usd,
+        odds_adjusted_value_usd: oddsAdjustedValueUsd,
         interval,
         implied_mcap_to_tvl: impliedMcapToTvl,
         launch_odds: launchOdds,
@@ -98,9 +100,10 @@ function main(): void {
         farm_steps: farmPlan.farm_steps,
         term_contributions: val.contributions,
         peer_comps: peerComps,
+        log10_pred: val.log10_pred,
+        leverage: val.leverage,
       };
-    },
-  );
+    });
 
   // Deterministic ranking: highest implied value first, tie-broken by launch odds, TVL, slug
   scored.sort(
@@ -111,10 +114,16 @@ function main(): void {
       (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
   );
 
-  const rankedRows: RankedRadarRow[] = scored.map((row, idx) => ({
-    rank: idx + 1,
-    ...row,
-  }));
+  const rankRanges = computeBootstrapRankRanges(scored, rangeHonesty, 200, 20261114);
+
+  const rankedRows: RankedRadarRow[] = scored.map((row, idx) => {
+    const { log10_pred: _lp, leverage: _lv, ...rest } = row;
+    return {
+      rank: idx + 1,
+      rank_range: rankRanges[idx]!,
+      ...rest,
+    };
+  });
 
   // 5. Audit 100% watchlist coverage and all board.json gate invariants
   const coverage = auditWatchlistAndGate(rankedRows, snapshot);
@@ -153,7 +162,11 @@ function main(): void {
       slug: r.slug,
       name: r.name,
       rank: r.rank,
+      rank_range: r.rank_range,
       implied_value_usd: r.implied_value_usd,
+      odds_adjusted_value_usd: r.odds_adjusted_value_usd,
+      p10_value_usd: r.interval.p10_usd,
+      p90_value_usd: r.interval.p90_usd,
       p05_value_usd: r.interval.p05_usd,
       p95_value_usd: r.interval.p95_usd,
       on_watchlist: r.on_watchlist,
@@ -210,13 +223,13 @@ function main(): void {
   const vCounts = payload.meta.verdict_counts;
   process.stdout.write(
     `token-radar: accounted ${accounting.total_protocols}/${accounting.total_protocols} protocols -> ` +
-      `${accounting.live_training_count} live peers, ${accounting.excluded_pre_token_total} excluded, ` +
+      `${accounting.live_training_count} clean peers (+${accounting.live_non_defi_count} non-DeFi), ${accounting.excluded_pre_token_total} excluded, ` +
       `${rankedRows.length} ranked (${coverage.watchlist_covered}/${coverage.watchlist_total} watchlist)\n` +
-      `token-radar: valuation LOO RMSE ${valuationModel.final_loo_rmse} / WF ${valuationModel.final_wf_rmse} ` +
-      `(kept: ${valuationModel.kept_terms.join(', ')}); launch Brier LOO ${launchModel.final_loo_brier} / WF ${launchModel.final_wf_brier} ` +
+      `token-radar: valuation Huber LOO med x${valuationModel.final_loo_med_factor} (MAE x${valuationModel.final_loo_mae_factor} vs starter x${valuationModel.starter_loo_mae_factor}) / WF med x${valuationModel.final_wf_med_factor} ` +
+      `(kept: ${valuationModel.kept_terms.join(', ')}); launch AUC LOO ${launchModel.final_loo_auc} / WF ${launchModel.final_wf_auc}, Brier ${launchModel.final_loo_brier}/${launchModel.final_wf_brier} ` +
       `(kept: ${launchModel.kept_terms.join(', ')})\n` +
       `token-radar: 90% interval honesty LOO ${(rangeHonesty.loo_empirical_coverage * 100).toFixed(1)}% / WF ${(rangeHonesty.wf_empirical_coverage * 100).toFixed(1)}% | ` +
-      `verdicts FARM=${vCounts.FARM} WATCH=${vCounts.WATCH} SKIP=${vCounts.SKIP}\n` +
+      `verdicts FARM=${vCounts.FARM} WATCH=${vCounts.WATCH} WAIT=${vCounts.WAIT} SKIP=${vCounts.SKIP}\n` +
       `token-radar: wrote board.json, data.js, dashboard (${dashCopied.length} files), screenshots (${shotsCopied.length} images)\n`,
   );
 }

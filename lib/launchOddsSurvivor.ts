@@ -158,13 +158,22 @@ function logisticLaunchProbAtAge(
 ): number {
   let z = oddsModel.intercept;
   for (const term of oddsModel.kept_terms) {
+    if (term === 'category_shrinkage') continue;
     const coef = oddsModel.coefficients[term] ?? 0;
     if (term === 'log_age') z += coef * Math.log10(Math.max(1, ageDays));
     else if (term === 'log_tvl') z += coef * Math.log10(Math.max(1, protocol.tvl_usd));
     else if (term === 'log_chains') z += coef * Math.log10(Math.max(1, protocol.chains.length));
     else if (term === 'growth_7d') z += coef * Math.asinh((protocol.change_7d ?? 0) / 10);
   }
-  return sigmoid(z);
+  let p = sigmoid(z);
+  if (oddsModel.use_category_shrink) {
+    const cat = protocol.category ?? 'Uncategorized';
+    const info = oddsModel.category_residual_means[cat];
+    if (info && info.n > 0) {
+      p += (info.mean * info.n) / (info.n + oddsModel.category_shrink_k);
+    }
+  }
+  return Math.max(0.02, Math.min(0.98, p));
 }
 
 export function estimateLaunchOdds1Y(
