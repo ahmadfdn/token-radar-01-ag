@@ -60,9 +60,9 @@ function main(): void {
   // 1. Account for every protocol in the snapshot
   const accounting = accountForSnapshot(snapshot);
 
-  // 2. Blind dual held-out feature selection (walk-forward + LOO)
+  // 2. Blind dual held-out feature selection (walk-forward + LOO/CV)
   const valuationModel = selectValuationModel(accounting.live_training, snapshot.as_of);
-  const launchModel = selectLaunchOddsModel(accounting.all_dated, snapshot.as_of);
+  const launchModel = selectLaunchOddsModel(snapshot.protocols, snapshot.as_of);
 
   // 3. Peer-derived survivor curve & range-honesty interval audit
   const survivorCurve = buildSurvivorCurve(accounting.all_dated, snapshot.as_of);
@@ -97,6 +97,7 @@ function main(): void {
         verdict: farmPlan.verdict,
         verdict_reason: farmPlan.verdict_reason,
         farm_assumptions: farmPlan.assumptions,
+        step_items: farmPlan.step_items,
         farm_steps: farmPlan.farm_steps,
         term_contributions: val.contributions,
         peer_comps: peerComps,

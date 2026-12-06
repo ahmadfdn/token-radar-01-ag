@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Token Radar — Pre-Token Valuation &amp; Costed Farm Workbench</title>
+  <title>Token Radar — Obsidian Pre-Token Valuation &amp; Farm Terminal</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -19,7 +19,8 @@
         <div class="segmented" role="group" aria-label="View mode">
           <button type="button" class="seg-btn" data-view="board" aria-pressed="true">Board</button>
           <button type="button" class="seg-btn" data-view="detail" aria-pressed="false">Protocol detail</button>
-          <button type="button" class="seg-btn" data-view="filtered" aria-pressed="false">Farm &amp; audit</button>
+          <button type="button" class="seg-btn" data-view="filtered" aria-pressed="false">Farm &amp; compare</button>
+          <button type="button" class="seg-btn" data-view="live" aria-pressed="false">Live peers (128)</button>
         </div>
       </nav>
     </div>
@@ -40,14 +41,14 @@
           <label class="visually-hidden" for="sortSelect">Sort order</label>
           <select id="sortSelect" class="ctrl-select">
             <option value="rank">Sort: Implied value</option>
-            <option value="odds_adj">Sort: Odds-adjusted value</option>
+            <option value="odds_adj">Sort: Odds-adjusted EV</option>
             <option value="hourly">Sort: Net $/hr</option>
             <option value="odds">Sort: 1Y launch odds</option>
             <option value="tvl">Sort: TVL</option>
             <option value="growth">Sort: 7d growth</option>
           </select>
         </div>
-        <div class="filter-row filter-row-secondary">
+        <div class="filter-row-secondary">
           <div class="segmented" id="scopeGroup" role="group" aria-label="Scope filter"></div>
           <div class="segmented" id="verdictGroup" role="group" aria-label="Verdict filter"></div>
           <div class="filter-actions">
@@ -60,7 +61,7 @@
 
       <div class="table-frame">
         <table class="data-table" id="boardTable">
-          <caption class="visually-hidden">Ranked pre-token protocols with implied valuations, launch odds, and costed farm verdicts</caption>
+          <caption class="visually-hidden">Ranked pre-token protocols with implied valuations, 80% bands, launch odds, and costed farm verdicts</caption>
           <thead>
             <tr>
               <th scope="col" class="num" data-sort="rank" aria-sort="ascending">Rank</th>
@@ -70,7 +71,8 @@
               <th scope="col" class="num" data-sort="odds" aria-sort="none">1Y odds</th>
               <th scope="col" class="num" data-sort="odds_adj" aria-sort="none">Odds-adj EV</th>
               <th scope="col" class="num" data-sort="hourly" aria-sort="none">Net $/hr</th>
-              <th scope="col" class="col-verdict">Verdict</th>
+              <th scope="col">Verdict</th>
+              <th scope="col" class="num">Cmp</th>
             </tr>
           </thead>
           <tbody id="boardBody"></tbody>
@@ -84,7 +86,8 @@
     </section>
 
     <section class="view-panel" id="viewDetail" aria-label="Protocol valuation and farm detail" hidden></section>
-    <section class="view-panel" id="viewFiltered" aria-label="Filtered farm queue and snapshot audit" hidden></section>
+    <section class="view-panel" id="viewFiltered" aria-label="Filtered farm queue, compare matrix, and snapshot audit" hidden></section>
+    <section class="view-panel" id="viewLive" aria-label="Live-token peer benchmark" hidden></section>
   </main>
 
   <script src="../data.js"></script>

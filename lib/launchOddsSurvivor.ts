@@ -151,29 +151,48 @@ function sigmoid(z: number): number {
   return 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
 }
 
+function logitProb(p: number): number {
+  const c = Math.max(0.02, Math.min(0.98, p));
+  return Math.log(c / (1 - c));
+}
+
 function logisticLaunchProbAtAge(
   ageDays: number,
+  isUndated: boolean,
   protocol: SnapshotProtocol,
   oddsModel: LaunchOddsModelResult,
 ): number {
   let z = oddsModel.intercept;
+  const base = oddsModel.base_rate;
   for (const term of oddsModel.kept_terms) {
-    if (term === 'category_shrinkage') continue;
     const coef = oddsModel.coefficients[term] ?? 0;
     if (term === 'log_age') z += coef * Math.log10(Math.max(1, ageDays));
-    else if (term === 'log_tvl') z += coef * Math.log10(Math.max(1, protocol.tvl_usd));
+    else if (term === 'is_undated') z += coef * (isUndated ? 1 : 0);
+    else if (term === 'cat_rate_logit') {
+      const cat = protocol.category ?? 'Uncategorized';
+      const info = oddsModel.cat_rates[cat];
+      const p = info
+        ? (info.s + oddsModel.cat_shrink_k * base) / (info.n + oddsModel.cat_shrink_k)
+        : base;
+      z += coef * logitProb(p);
+    } else if (term === 'chain_rate_logit') {
+      if (protocol.chains.length === 0) {
+        z += coef * logitProb(base);
+      } else {
+        let s = 0;
+        for (const ch of protocol.chains) {
+          const info = oddsModel.chain_rates[ch];
+          s += info
+            ? (info.s + oddsModel.chain_shrink_k * base) / (info.n + oddsModel.chain_shrink_k)
+            : base;
+        }
+        z += coef * logitProb(s / protocol.chains.length);
+      }
+    } else if (term === 'log_tvl') z += coef * Math.log10(Math.max(1, protocol.tvl_usd));
     else if (term === 'log_chains') z += coef * Math.log10(Math.max(1, protocol.chains.length));
     else if (term === 'growth_7d') z += coef * Math.asinh((protocol.change_7d ?? 0) / 10);
   }
-  let p = sigmoid(z);
-  if (oddsModel.use_category_shrink) {
-    const cat = protocol.category ?? 'Uncategorized';
-    const info = oddsModel.category_residual_means[cat];
-    if (info && info.n > 0) {
-      p += (info.mean * info.n) / (info.n + oddsModel.category_shrink_k);
-    }
-  }
-  return Math.max(0.02, Math.min(0.98, p));
+  return Math.max(0.02, Math.min(0.98, sigmoid(z)));
 }
 
 export function estimateLaunchOdds1Y(
@@ -194,14 +213,14 @@ export function estimateLaunchOdds1Y(
   const sNext = interpolateSurvival(ageDays + 365, curve);
   const empiricalHazard = Math.max(0.04, Math.min(0.65, 1 - sNext / Math.max(0.05, sNow)));
 
-  const lNow = logisticLaunchProbAtAge(ageDays, protocol, oddsModel);
-  const lNext = logisticLaunchProbAtAge(ageDays + 365, protocol, oddsModel);
+  const lNow = logisticLaunchProbAtAge(ageDays, ageImputed, protocol, oddsModel);
+  const lNext = logisticLaunchProbAtAge(ageDays + 365, ageImputed, protocol, oddsModel);
   const survLogNow = Math.max(0.05, 1 - lNow);
   const survLogNext = Math.max(0.03, 1 - lNext);
   const logisticHazard = Math.max(0.04, Math.min(0.65, 1 - survLogNext / survLogNow));
 
-  // Blend monotone peer survivor curve (60%) with held-out-validated logistic hazard (40%)
-  const blended = Math.max(0.06, Math.min(0.58, 0.6 * empiricalHazard + 0.4 * logisticHazard));
+  // Blend monotone peer survivor curve (50%) with held-out-validated 758-protocol logistic hazard (50%)
+  const blended = Math.max(0.06, Math.min(0.62, 0.5 * empiricalHazard + 0.5 * logisticHazard));
 
   const ageLabel = ageImputed ? `~${ageDays}d (median imputed)` : `${ageDays}d`;
   const note = `Peer cohort ${cohort.label} (${cohort.launched}/${cohort.total} live tokens, S=${Math.round(cohort.monotone_survival * 100)}%); age ${ageLabel} -> ${Math.round(blended * 100)}% 1y conditional hazard`;

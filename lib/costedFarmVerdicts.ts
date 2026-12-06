@@ -22,14 +22,23 @@ export interface FarmAssumptions {
   p95_upside_usd: number;
   net_expected_usd: number;
   net_usd_per_hour: number;
+  breakeven_ticket_usd: number | null;
   exit_rule_triggered: boolean;
   dilution_note: string;
+}
+
+export interface FarmStepItem {
+  title: string;
+  cost_usd: number;
+  minutes: number;
+  detail: string;
 }
 
 export interface CostedFarmPlan {
   verdict: FarmVerdict;
   verdict_reason: string;
   assumptions: FarmAssumptions;
+  step_items: FarmStepItem[];
   farm_steps: string[];
 }
 
@@ -209,6 +218,19 @@ export function buildCostedFarmPlan(
   const netHrRounded = Math.round(netUsdPerHour * 10) / 10;
   const netHrDisplay = Math.round(netHrRounded);
 
+  let breakevenTicketUsd: number | null = null;
+  for (const t of [1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000]) {
+    const lin = (t / eligibleTvl) * seasonFraction;
+    const trd = (Math.sqrt(t / AVG_WALLET_DEPOSIT_USD) / estActiveWallets) * seasonFraction;
+    const eff = Math.min(0.003, LINEAR_POOL_WEIGHT * lin + TIERED_POOL_WEIGHT * trd);
+    const gEv = interval.p50_usd * profile.airdropPoolShare * launchOdds.launch_odds_1y * eff;
+    const cEv = gasUsd + t * profile.carryDragApr * (profile.holdDays / 365);
+    if (gEv > cEv) {
+      breakevenTicketUsd = t;
+      break;
+    }
+  }
+
   const exitRuleTriggered = protocol.change_7d !== null && protocol.change_7d <= -10;
 
   let verdict: FarmVerdict;
@@ -243,11 +265,28 @@ export function buildCostedFarmPlan(
 
   const catLabel = protocol.category ?? 'DeFi';
   const dragPct = (profile.carryDragApr * 100).toFixed(1);
-  const step1 = `Stage $${capitalTierUsd.toLocaleString('en-US')} on ${chain} (est. $${gasUsd} round-trip gas) and verify ${protocol.name} (${catLabel}, ${fmtUsdShort(protocol.tvl_usd)} TVL) contracts before depositing.`;
-  const step2 = `Execute core ${catLabel} activity (~${Math.round(profile.workMinutes * 0.45)} min setup): ${profile.entryAction}.`;
-  const step3 = `Hold for ${profile.holdDays} days (~${Math.round(profile.workMinutes * 0.35)} min upkeep, est. $${opportunityCost.toFixed(0)} net carry drag at ${dragPct}% APR): ${profile.ongoingAction}.`;
-  const step4 = `Manage dilution & risk: ${dilutionNote}`;
-  const step5 = `Close & evaluate (~${Math.round(profile.workMinutes * 0.2)} min, ${profile.workMinutes} min total): ${profile.exitAction}; verdict ${verdict} at ${netHrDisplay >= 0 ? '+' : ''}$${netHrDisplay}/hr net EV (${Math.round(launchOdds.launch_odds_1y * 100)}% 1y peer launch odds).`;
+  const m1 = Math.max(4, Math.round(profile.workMinutes * 0.15));
+  const m2 = Math.round(profile.workMinutes * 0.35);
+  const m3 = Math.round(profile.workMinutes * 0.25);
+  const m4 = Math.round(profile.workMinutes * 0.10);
+  const m5 = Math.max(3, profile.workMinutes - m1 - m2 - m3 - m4);
+  const entryGas = Math.ceil(gasUsd / 2);
+  const exitGas = gasUsd - entryGas;
+  const carryRounded = Math.round(opportunityCost);
+
+  const step1 = `Stage $${capitalTierUsd.toLocaleString('en-US')} on ${chain} ($${entryGas} entry gas, ${m1}m): verify ${protocol.name} (${catLabel}, ${fmtUsdShort(protocol.tvl_usd)} TVL) contracts before depositing.`;
+  const step2 = `Execute core ${catLabel} activity ($0 extra gas, ${m2}m): ${profile.entryAction}.`;
+  const step3 = `Hold for ${profile.holdDays} days ($${carryRounded} carry drag at ${dragPct}% APR, ${m3}m upkeep): ${profile.ongoingAction}.`;
+  const step4 = `Manage dilution & risk ($0, ${m4}m): ${dilutionNote}`;
+  const step5 = `Close & evaluate ($${exitGas} exit gas, ${m5}m; ${profile.workMinutes}m total): ${profile.exitAction}; verdict ${verdict} at ${netHrDisplay >= 0 ? '+' : ''}$${netHrDisplay}/hr (${Math.round(launchOdds.launch_odds_1y * 100)}% 1y odds).`;
+
+  const stepItems: FarmStepItem[] = [
+    { title: `Stage on ${chain}`, cost_usd: entryGas, minutes: m1, detail: `Verify ${protocol.name} (${fmtUsdShort(protocol.tvl_usd)} TVL) contracts and bridge $${capitalTierUsd.toLocaleString('en-US')}.` },
+    { title: `Execute ${catLabel}`, cost_usd: 0, minutes: m2, detail: profile.entryAction },
+    { title: `Hold ${profile.holdDays}d & track`, cost_usd: carryRounded, minutes: m3, detail: `${profile.ongoingAction} (${dragPct}% APR carry).` },
+    { title: 'Dilution & exit check', cost_usd: 0, minutes: m4, detail: dilutionNote },
+    { title: 'Unwind & claim', cost_usd: exitGas, minutes: m5, detail: `${profile.exitAction}; verdict ${verdict} at ${netHrDisplay >= 0 ? '+' : ''}$${netHrDisplay}/hr.` },
+  ];
 
   return {
     verdict,
@@ -269,10 +308,12 @@ export function buildCostedFarmPlan(
       gross_expected_usd: Math.round(grossExpected * 100) / 100,
       p95_upside_usd: Math.round(p95Upside * 100) / 100,
       net_expected_usd: Math.round(netExpected * 100) / 100,
-      net_usd_per_hour: Math.round(netUsdPerHour * 10) / 10,
+      net_usd_per_hour: netHrRounded,
+      breakeven_ticket_usd: breakevenTicketUsd,
       exit_rule_triggered: exitRuleTriggered,
       dilution_note: dilutionNote,
     },
+    step_items: stepItems,
     farm_steps: [step1, step2, step3, step4, step5],
   };
 }

@@ -31,10 +31,12 @@ export interface PeerScatterPoint {
   name: string;
   symbol: string | null;
   category: string;
+  chains: string[];
   tvl_usd: number;
   mcap_usd: number;
   log_tvl: number;
   log_mcap: number;
+  log_chains: number;
   pred_log_mcap: number;
 }
 
@@ -88,11 +90,15 @@ export interface ValuationModelResult {
   category_residual_means: Record<string, { mean: number; n: number }>;
   category_shrink_k: number;
   use_category_shrink: boolean;
+  chain_residual_means: Record<string, { mean: number; n: number }>;
+  chain_shrink_k: number;
+  use_chain_shrink: boolean;
   peer_scatter: PeerScatterPoint[];
 }
 
 export interface LaunchOddsModelResult {
   dated_protocol_count: number;
+  total_protocol_count: number;
   wf_eval_count: number;
   baseline_loo_brier: number;
   baseline_wf_brier: number;
@@ -107,20 +113,25 @@ export interface LaunchOddsModelResult {
   term_audits: TermAudit[];
   intercept: number;
   coefficients: Record<string, number>;
-  category_residual_means: Record<string, { mean: number; n: number }>;
-  category_shrink_k: number;
-  use_category_shrink: boolean;
+  base_rate: number;
+  cat_rates: Record<string, { s: number; n: number }>;
+  chain_rates: Record<string, { s: number; n: number }>;
+  cat_shrink_k: number;
+  chain_shrink_k: number;
+  undated_impute_days: number;
 }
 
 export interface ProtocolFeatureRow {
   slug: string;
   listed_at: string | null;
   category: string;
+  chains: string[];
   y: number;
   log_tvl: number;
   growth_7d: number;
   log_age: number;
   log_chains: number;
+  is_undated: number;
   age_days: number | null;
   raw_change_7d: number | null;
   chain_count: number;
@@ -129,8 +140,12 @@ export interface ProtocolFeatureRow {
 const RIDGE_GRID = [4, 12, 24] as const;
 const HUBER_DELTA = 0.75;
 const CATEGORY_SHRINK_K = 12;
+const CHAIN_SHRINK_K = 8;
+const ODDS_CAT_K = 6;
+const ODDS_CHAIN_K = 8;
+const ODDS_UNDATED_DAYS = 1600;
 const WF_MIN_TRAIN_VAL = 25;
-const WF_MIN_TRAIN_ODDS = 150;
+const WF_MIN_TRAIN_ODDS = 200;
 const IMPROVE_EPS = 1e-4;
 
 function round4(n: number): number {
@@ -233,6 +248,7 @@ function rawFeatureVal(row: ProtocolFeatureRow, col: string): number {
   if (col === 'growth_7d') return row.growth_7d;
   if (col === 'log_age') return row.log_age;
   if (col === 'log_chains') return row.log_chains;
+  if (col === 'is_undated') return row.is_undated;
   throw new Error(`Unknown feature column: ${col}`);
 }
 
@@ -351,6 +367,7 @@ function evaluateValuationSpec(
   cols: readonly string[],
   lambda: number,
   useCatShrink: boolean,
+  useChainShrink: boolean,
 ): {
   looHuber: number;
   wfHuber: number;
@@ -366,7 +383,7 @@ function evaluateValuationSpec(
   wfLeverages: number[];
   looPreds: number[];
 } {
-  const predictWithCat = (
+  const predictWithShrink = (
     train: readonly ProtocolFeatureRow[],
     test: ProtocolFeatureRow,
   ): { pred: number; lev: number } => {
@@ -383,6 +400,21 @@ function evaluateValuationSpec(
       }
       if (count > 0) pred += sum / (count + CATEGORY_SHRINK_K);
     }
+    if (useChainShrink && test.chains.length > 0) {
+      let chTotal = 0;
+      for (const ch of test.chains) {
+        let sum = 0;
+        let count = 0;
+        for (const r of train) {
+          if (r.chains.includes(ch)) {
+            sum += r.y - predictHuberFit(fit, r, cols);
+            count++;
+          }
+        }
+        if (count > 0) chTotal += sum / (count + CHAIN_SHRINK_K);
+      }
+      pred += chTotal / test.chains.length;
+    }
     const lev = leverageOf(designVectorStd(test, cols, fit.means, fit.stds), fit.xtxInv);
     return { pred, lev };
   };
@@ -395,7 +427,7 @@ function evaluateValuationSpec(
   const looPreds: number[] = [];
   for (let i = 0; i < data.length; i++) {
     const train = data.filter((_, j) => j !== i);
-    const { pred, lev } = predictWithCat(train, data[i]!);
+    const { pred, lev } = predictWithShrink(train, data[i]!);
     const err = data[i]!.y - pred;
     seLoo += err * err;
     aeLoo += Math.abs(err);
@@ -412,7 +444,7 @@ function evaluateValuationSpec(
   const wfLeverages: number[] = [];
   for (let i = WF_MIN_TRAIN_VAL; i < datedSorted.length; i++) {
     const train = datedSorted.slice(0, i);
-    const { pred, lev } = predictWithCat(train, datedSorted[i]!);
+    const { pred, lev } = predictWithShrink(train, datedSorted[i]!);
     const err = datedSorted[i]!.y - pred;
     seWf += err * err;
     aeWf += Math.abs(err);
@@ -457,11 +489,13 @@ export function selectValuationModel(
       slug: p.slug,
       listed_at: p.listed_at,
       category: p.category ?? 'Uncategorized',
+      chains: [...p.chains],
       y: Math.log10(p.mcap_usd!),
       log_tvl: Math.log10(Math.max(1, p.tvl_usd)),
       growth_7d: Math.asinh((p.change_7d ?? 0) / 10),
       log_age: ageDays !== null ? Math.log10(ageDays) : medianLogAge,
       log_chains: Math.log10(Math.max(1, p.chains.length)),
+      is_undated: p.listed_at === null ? 1 : 0,
       age_days: ageDays,
       raw_change_7d: p.change_7d,
       chain_count: p.chains.length,
@@ -472,7 +506,6 @@ export function selectValuationModel(
     .filter((d) => d.listed_at !== null)
     .sort((a, b) => a.listed_at!.localeCompare(b.listed_at!) || a.slug.localeCompare(b.slug));
 
-  // Starter baseline metrics on the exact same clean peer & dated walk-forward sets
   const peerBySlug = new Map(livePeers.map((p) => [p.slug, p]));
   const starterLooErrs = livePeers.map((p) => Math.log10(p.mcap_usd!) - starterLogPred(p, asOfMs));
   const starterWfErrs = datedSorted
@@ -490,11 +523,10 @@ export function selectValuationModel(
     starterWfErrs.reduce((a, b) => a + b * b, 0) / Math.max(1, starterWfErrs.length),
   );
 
-  // Select optimal Ridge lambda via dual LOO + WF Huber loss on core TVL spec
   let chosenLambda: number = RIDGE_GRID[1];
   let bestLambdaScore = Number.POSITIVE_INFINITY;
   for (const lam of RIDGE_GRID) {
-    const ev = evaluateValuationSpec(data, datedSorted, ['log_tvl'], lam, false);
+    const ev = evaluateValuationSpec(data, datedSorted, ['log_tvl'], lam, false, false);
     const score = ev.looHuber + ev.wfHuber;
     if (score < bestLambdaScore) {
       bestLambdaScore = score;
@@ -502,9 +534,10 @@ export function selectValuationModel(
     }
   }
 
-  const baseline = evaluateValuationSpec(data, datedSorted, [], chosenLambda, false);
+  const baseline = evaluateValuationSpec(data, datedSorted, [], chosenLambda, false, false);
   let activeCols: string[] = [];
   let useCatShrink = false;
+  let useChainShrink = false;
   let current = baseline;
 
   const candidates: Array<{
@@ -512,6 +545,7 @@ export function selectValuationModel(
     label: string;
     formula: string;
     isCatShrink?: boolean;
+    isChainShrink?: boolean;
   }> = [
     { term: 'log_tvl', label: 'Log10 TVL Size Curve', formula: 'log10(tvl_usd)' },
     { term: 'growth_7d', label: '7-Day TVL Momentum', formula: 'asinh(change_7d / 10)' },
@@ -523,6 +557,12 @@ export function selectValuationModel(
       formula: `sum(cat_resid) / (n_cat + ${CATEGORY_SHRINK_K})`,
       isCatShrink: true,
     },
+    {
+      term: 'chain_shrinkage',
+      label: 'Chain Ecosystem Shrinkage',
+      formula: `mean(sum(chain_resid) / (n_ch + ${CHAIN_SHRINK_K}))`,
+      isChainShrink: true,
+    },
   ];
 
   const termAudits: TermAudit[] = [];
@@ -530,9 +570,18 @@ export function selectValuationModel(
   const droppedTerms: string[] = [];
 
   for (const cand of candidates) {
-    const nextCols = cand.isCatShrink ? activeCols : [...activeCols, cand.term];
+    const nextCols =
+      cand.isCatShrink || cand.isChainShrink ? activeCols : [...activeCols, cand.term];
     const nextCat = cand.isCatShrink ? true : useCatShrink;
-    const trial = evaluateValuationSpec(data, datedSorted, nextCols, chosenLambda, nextCat);
+    const nextChain = cand.isChainShrink ? true : useChainShrink;
+    const trial = evaluateValuationSpec(
+      data,
+      datedSorted,
+      nextCols,
+      chosenLambda,
+      nextCat,
+      nextChain,
+    );
     const dLoo = trial.looHuber - current.looHuber;
     const dWf = trial.wfHuber - current.wfHuber;
     const improvesBoth = dLoo < -IMPROVE_EPS && dWf < -IMPROVE_EPS;
@@ -540,6 +589,7 @@ export function selectValuationModel(
     if (improvesBoth) {
       activeCols = nextCols;
       useCatShrink = nextCat;
+      useChainShrink = nextChain;
       keptTerms.push(cand.term);
       termAudits.push({
         term: cand.term,
@@ -588,16 +638,27 @@ export function selectValuationModel(
   }
 
   const catResidualSums = new Map<string, { sum: number; n: number }>();
+  const chainResidualSums = new Map<string, { sum: number; n: number }>();
   for (const r of data) {
     const res = r.y - predictHuberFit(finalFit, r, activeCols);
-    const cur = catResidualSums.get(r.category) ?? { sum: 0, n: 0 };
-    cur.sum += res;
-    cur.n += 1;
-    catResidualSums.set(r.category, cur);
+    const curCat = catResidualSums.get(r.category) ?? { sum: 0, n: 0 };
+    curCat.sum += res;
+    curCat.n += 1;
+    catResidualSums.set(r.category, curCat);
+    for (const ch of r.chains) {
+      const curCh = chainResidualSums.get(ch) ?? { sum: 0, n: 0 };
+      curCh.sum += res;
+      curCh.n += 1;
+      chainResidualSums.set(ch, curCh);
+    }
   }
   const categoryResidualMeans: Record<string, { mean: number; n: number }> = {};
   for (const [cat, v] of catResidualSums.entries()) {
     categoryResidualMeans[cat] = { mean: round4(v.sum / v.n), n: v.n };
+  }
+  const chainResidualMeans: Record<string, { mean: number; n: number }> = {};
+  for (const [ch, v] of chainResidualSums.entries()) {
+    chainResidualMeans[ch] = { mean: round4(v.sum / v.n), n: v.n };
   }
 
   const peerScatter: PeerScatterPoint[] = data.map((r, i) => {
@@ -607,10 +668,12 @@ export function selectValuationModel(
       name: p.name,
       symbol: p.symbol,
       category: r.category,
+      chains: [...p.chains],
       tvl_usd: p.tvl_usd,
       mcap_usd: p.mcap_usd!,
       log_tvl: round4(r.log_tvl),
       log_mcap: round4(r.y),
+      log_chains: round4(r.log_chains),
       pred_log_mcap: round4(current.looPreds[i] ?? predictHuberFit(finalFit, r, activeCols)),
     };
   });
@@ -661,6 +724,9 @@ export function selectValuationModel(
     category_residual_means: categoryResidualMeans,
     category_shrink_k: CATEGORY_SHRINK_K,
     use_category_shrink: useCatShrink,
+    chain_residual_means: chainResidualMeans,
+    chain_shrink_k: CHAIN_SHRINK_K,
+    use_chain_shrink: useChainShrink,
     peer_scatter: peerScatter,
   };
 }
@@ -679,17 +745,21 @@ export function scoreValuationProtocol(
     slug: protocol.slug,
     listed_at: protocol.listed_at,
     category: protocol.category ?? 'Uncategorized',
+    chains: [...protocol.chains],
     y: 0,
     log_tvl: Math.log10(Math.max(1, protocol.tvl_usd)),
     growth_7d: Math.asinh((protocol.change_7d ?? 0) / 10),
     log_age: ageDays !== null ? Math.log10(ageDays) : model.median_log_age,
     log_chains: Math.log10(Math.max(1, protocol.chains.length)),
+    is_undated: protocol.listed_at === null ? 1 : 0,
     age_days: ageDays,
     raw_change_7d: protocol.change_7d,
     chain_count: protocol.chains.length,
   };
 
-  const activeLinearCols = model.kept_terms.filter((t) => t !== 'category_shrinkage');
+  const activeLinearCols = model.kept_terms.filter(
+    (t) => t !== 'category_shrinkage' && t !== 'chain_shrinkage',
+  );
   const means = activeLinearCols.map((c) => model.feature_means[c] ?? 0);
   const stds = activeLinearCols.map((c) => model.feature_stds[c] ?? 1);
   const xStd = designVectorStd(feat, activeLinearCols, means, stds);
@@ -707,6 +777,19 @@ export function scoreValuationProtocol(
       catContrib = (catInfo.mean * catInfo.n) / (catInfo.n + model.category_shrink_k);
       log10Pred += catContrib;
     }
+  }
+
+  let chainContrib = 0;
+  if (model.use_chain_shrink && feat.chains.length > 0) {
+    let total = 0;
+    for (const ch of feat.chains) {
+      const chInfo = model.chain_residual_means[ch];
+      if (chInfo && chInfo.n > 0) {
+        total += (chInfo.mean * chInfo.n) / (chInfo.n + model.chain_shrink_k);
+      }
+    }
+    chainContrib = total / feat.chains.length;
+    log10Pred += chainContrib;
   }
 
   const leverage = leverageOf(xStd, model.xtx_inv);
@@ -735,14 +818,22 @@ export function scoreValuationProtocol(
         rawVal = ageDays !== null ? `${ageDays}d` : 'undated (median)';
       } else if (audit.term === 'log_chains') {
         rawVal = `${protocol.chains.length} chain${protocol.chains.length === 1 ? '' : 's'}`;
-      } else {
+      } else if (audit.term === 'category_shrinkage') {
         rawVal = feat.category;
+      } else {
+        rawVal =
+          feat.chains.length <= 2
+            ? feat.chains.join(', ')
+            : `${feat.chains[0]} +${feat.chains.length - 1}`;
       }
 
       let coef: number | null = null;
       if (audit.term === 'category_shrinkage') {
         contrib = audit.kept ? round4(catContrib) : 0;
         coef = audit.kept ? round4(catContrib) : null;
+      } else if (audit.term === 'chain_shrinkage') {
+        contrib = audit.kept ? round4(chainContrib) : 0;
+        coef = audit.kept ? round4(chainContrib) : null;
       } else if (audit.kept && idx >= 0) {
         coef = model.coefficients[audit.term] ?? null;
         if (coef !== null) contrib = round4(coef * xStd[idx + 1]!);
@@ -795,11 +886,16 @@ export function findPeerComps(
     }));
 }
 
-// ------------------------------------------------------------------ Launch-odds held-out selection
+// ------------------------------------------------------------------ Launch-odds held-out selection (All 758 protocols)
 
 function sigmoid(z: number): number {
   const clamped = Math.max(-20, Math.min(20, z));
   return 1 / (1 + Math.exp(-clamped));
+}
+
+function logitProb(p: number): number {
+  const c = Math.max(0.02, Math.min(0.98, p));
+  return Math.log(c / (1 - c));
 }
 
 function rocAuc(y: readonly number[], probs: readonly number[]): number {
@@ -820,15 +916,69 @@ function rocAuc(y: readonly number[], probs: readonly number[]): number {
   return wins / (pos.length * neg.length);
 }
 
-function designVectorRaw(row: ProtocolFeatureRow, cols: readonly string[]): number[] {
+interface FoldRates {
+  base: number;
+  catMap: Map<string, { s: number; n: number }>;
+  chainMap: Map<string, { s: number; n: number }>;
+}
+
+function buildFoldRates(train: readonly ProtocolFeatureRow[]): FoldRates {
+  let sum = 0;
+  const catMap = new Map<string, { s: number; n: number }>();
+  const chainMap = new Map<string, { s: number; n: number }>();
+  for (const r of train) {
+    sum += r.y;
+    const c = catMap.get(r.category) ?? { s: 0, n: 0 };
+    c.s += r.y;
+    c.n += 1;
+    catMap.set(r.category, c);
+    for (const ch of r.chains) {
+      const m = chainMap.get(ch) ?? { s: 0, n: 0 };
+      m.s += r.y;
+      m.n += 1;
+      chainMap.set(ch, m);
+    }
+  }
+  return { base: sum / Math.max(1, train.length), catMap, chainMap };
+}
+
+function oddsDesignVector(
+  r: ProtocolFeatureRow,
+  cols: readonly string[],
+  rates: FoldRates,
+): number[] {
   const x = [1];
-  for (const c of cols) x.push(rawFeatureVal(row, c));
+  for (const c of cols) {
+    if (c === 'cat_rate_logit') {
+      const info = rates.catMap.get(r.category);
+      const p = info
+        ? (info.s + ODDS_CAT_K * rates.base) / (info.n + ODDS_CAT_K)
+        : rates.base;
+      x.push(logitProb(p));
+    } else if (c === 'chain_rate_logit') {
+      if (r.chains.length === 0) {
+        x.push(logitProb(rates.base));
+      } else {
+        let s = 0;
+        for (const ch of r.chains) {
+          const info = rates.chainMap.get(ch);
+          s += info
+            ? (info.s + ODDS_CHAIN_K * rates.base) / (info.n + ODDS_CHAIN_K)
+            : rates.base;
+        }
+        x.push(logitProb(s / r.chains.length));
+      }
+    } else {
+      x.push(rawFeatureVal(r, c));
+    }
+  }
   return x;
 }
 
-function fitLogistic(
+function fitLogisticWithRates(
   rows: readonly ProtocolFeatureRow[],
   cols: readonly string[],
+  rates: FoldRates,
   init?: readonly number[],
   iterations = 15,
   l2 = 2.0,
@@ -839,7 +989,7 @@ function fitLogistic(
     const g = new Array<number>(k).fill(0);
     const H = Array.from({ length: k }, () => new Array<number>(k).fill(0));
     for (const r of rows) {
-      const x = designVectorRaw(r, cols);
+      const x = oddsDesignVector(r, cols, rates);
       let z = 0;
       for (let i = 0; i < k; i++) z += x[i]! * w[i]!;
       const p = sigmoid(z);
@@ -870,7 +1020,6 @@ function evalLogisticSpec(
   rows: readonly ProtocolFeatureRow[],
   byTvl: readonly ProtocolFeatureRow[],
   cols: readonly string[],
-  useCatShrink: boolean,
 ): {
   looBrier: number;
   looLogLoss: number;
@@ -880,50 +1029,20 @@ function evalLogisticSpec(
   wfAuc: number;
   nWf: number;
 } {
-  const predictFold = (
-    train: readonly ProtocolFeatureRow[],
-    test: readonly ProtocolFeatureRow[],
-    w: readonly number[],
-  ): number[] => {
-    const k = cols.length + 1;
-    const catRes = new Map<string, { s: number; n: number }>();
-    if (useCatShrink) {
-      for (const r of train) {
-        const x = designVectorRaw(r, cols);
-        let z = 0;
-        for (let i = 0; i < k; i++) z += x[i]! * w[i]!;
-        const p = sigmoid(z);
-        const cur = catRes.get(r.category) ?? { s: 0, n: 0 };
-        cur.s += r.y - p;
-        cur.n += 1;
-        catRes.set(r.category, cur);
-      }
-    }
-    return test.map((r) => {
-      const x = designVectorRaw(r, cols);
-      let z = 0;
-      for (let i = 0; i < k; i++) z += x[i]! * w[i]!;
-      let p = sigmoid(z);
-      if (useCatShrink) {
-        const c = catRes.get(r.category);
-        if (c && c.n > 0) p += c.s / (c.n + CATEGORY_SHRINK_K);
-      }
-      return Math.max(1e-4, Math.min(1 - 1e-4, p));
-    });
-  };
-
-  // 10-fold deterministic cross-validation across all dated protocols
   const cvProbs: number[] = [];
   const cvYs: number[] = [];
   const folds = 10;
   for (let f = 0; f < folds; f++) {
     const train = rows.filter((_, i) => i % folds !== f);
     const test = rows.filter((_, i) => i % folds === f);
-    const w = fitLogistic(train, cols);
-    const ps = predictFold(train, test, w);
-    for (let i = 0; i < test.length; i++) {
-      cvProbs.push(ps[i]!);
-      cvYs.push(test[i]!.y);
+    const rates = buildFoldRates(train);
+    const w = fitLogisticWithRates(train, cols, rates);
+    for (const r of test) {
+      const x = oddsDesignVector(r, cols, rates);
+      let z = 0;
+      for (let i = 0; i < x.length; i++) z += x[i]! * w[i]!;
+      cvProbs.push(Math.max(1e-4, Math.min(1 - 1e-4, sigmoid(z))));
+      cvYs.push(r.y);
     }
   }
 
@@ -936,19 +1055,21 @@ function evalLogisticSpec(
     llLoo += -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
   }
 
-  // Walk-forward expanding window ordered by TVL
   const wfProbs: number[] = [];
   const wfYs: number[] = [];
-  const stepSize = 20;
-  let warmW = fitLogistic(byTvl.slice(0, WF_MIN_TRAIN_ODDS), cols);
+  const stepSize = 25;
+  let warmW: number[] | undefined;
   for (let start = WF_MIN_TRAIN_ODDS; start < byTvl.length; start += stepSize) {
     const train = byTvl.slice(0, start);
     const test = byTvl.slice(start, Math.min(byTvl.length, start + stepSize));
-    warmW = fitLogistic(train, cols, warmW, 8);
-    const ps = predictFold(train, test, warmW);
-    for (let i = 0; i < test.length; i++) {
-      wfProbs.push(ps[i]!);
-      wfYs.push(test[i]!.y);
+    const rates = buildFoldRates(train);
+    warmW = fitLogisticWithRates(train, cols, rates, warmW, warmW ? 8 : 15);
+    for (const r of test) {
+      const x = oddsDesignVector(r, cols, rates);
+      let z = 0;
+      for (let i = 0; i < x.length; i++) z += x[i]! * warmW[i]!;
+      wfProbs.push(Math.max(1e-4, Math.min(1 - 1e-4, sigmoid(z))));
+      wfYs.push(r.y);
     }
   }
 
@@ -973,21 +1094,26 @@ function evalLogisticSpec(
 }
 
 export function selectLaunchOddsModel(
-  datedProtocols: readonly SnapshotProtocol[],
+  allProtocols: readonly SnapshotProtocol[],
   asOf: string,
 ): LaunchOddsModelResult {
   const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
-  const rows: ProtocolFeatureRow[] = datedProtocols.map((p) => {
-    const ageDays = ageDaysFromAsOf(p.listed_at, asOfMs) ?? 365;
+  let datedCount = 0;
+  const rows: ProtocolFeatureRow[] = allProtocols.map((p) => {
+    const rawAge = ageDaysFromAsOf(p.listed_at, asOfMs);
+    if (rawAge !== null) datedCount++;
+    const ageDays = rawAge ?? ODDS_UNDATED_DAYS;
     return {
       slug: p.slug,
       listed_at: p.listed_at,
       category: p.category ?? 'Uncategorized',
+      chains: [...p.chains],
       y: hasRecordedToken(p) ? 1 : 0,
       log_tvl: Math.log10(Math.max(1, p.tvl_usd)),
       growth_7d: Math.asinh((p.change_7d ?? 0) / 10),
       log_age: Math.log10(ageDays),
       log_chains: Math.log10(Math.max(1, p.chains.length)),
+      is_undated: rawAge === null ? 1 : 0,
       age_days: ageDays,
       raw_change_7d: p.change_7d,
       chain_count: p.chains.length,
@@ -995,27 +1121,25 @@ export function selectLaunchOddsModel(
   });
 
   const byTvl = [...rows].sort((a, b) => a.log_tvl - b.log_tvl || a.slug.localeCompare(b.slug));
-  const baseline = evalLogisticSpec(rows, byTvl, [], false);
+  const baseline = evalLogisticSpec(rows, byTvl, []);
   let activeCols: string[] = [];
-  let useCatShrink = false;
   let current = baseline;
 
-  const candidates: Array<{
-    term: string;
-    label: string;
-    formula: string;
-    isCatShrink?: boolean;
-  }> = [
+  const candidates = [
     { term: 'log_age', label: 'Protocol Age', formula: 'log10(age_days)' },
-    { term: 'log_tvl', label: 'Log10 TVL', formula: 'log10(tvl_usd)' },
-    { term: 'log_chains', label: 'Multi-Chain Breadth', formula: 'log10(chains.length)' },
-    { term: 'growth_7d', label: '7-Day TVL Momentum', formula: 'asinh(change_7d / 10)' },
+    { term: 'is_undated', label: 'Legacy Undated Cohort', formula: 'listed_at == null' },
     {
-      term: 'category_shrinkage',
-      label: 'Category Token-Rate Shrinkage',
-      formula: `sum(cat_resid) / (n_cat + ${CATEGORY_SHRINK_K})`,
-      isCatShrink: true,
+      term: 'cat_rate_logit',
+      label: 'Category Token Rate (EB)',
+      formula: `logit((s + ${ODDS_CAT_K}*base)/(n + ${ODDS_CAT_K}))`,
     },
+    {
+      term: 'chain_rate_logit',
+      label: 'Chain Ecosystem Rate (EB)',
+      formula: `mean(logit((s + ${ODDS_CHAIN_K}*base)/(n + ${ODDS_CHAIN_K})))`,
+    },
+    { term: 'growth_7d', label: '7-Day TVL Momentum', formula: 'asinh(change_7d / 10)' },
+    { term: 'log_tvl', label: 'Log10 TVL', formula: 'log10(tvl_usd)' },
   ];
 
   const termAudits: TermAudit[] = [];
@@ -1023,16 +1147,14 @@ export function selectLaunchOddsModel(
   const droppedTerms: string[] = [];
 
   for (const cand of candidates) {
-    const nextCols = cand.isCatShrink ? activeCols : [...activeCols, cand.term];
-    const nextCat = cand.isCatShrink ? true : useCatShrink;
-    const trial = evalLogisticSpec(rows, byTvl, nextCols, nextCat);
+    const trialCols = [...activeCols, cand.term];
+    const trial = evalLogisticSpec(rows, byTvl, trialCols);
     const dLoo = trial.looBrier - current.looBrier;
     const dWf = trial.wfBrier - current.wfBrier;
     const improvesBoth = dLoo < -IMPROVE_EPS && dWf < -IMPROVE_EPS;
 
     if (improvesBoth) {
-      activeCols = nextCols;
-      useCatShrink = nextCat;
+      activeCols = trialCols;
       keptTerms.push(cand.term);
       termAudits.push({
         term: cand.term,
@@ -1069,30 +1191,21 @@ export function selectLaunchOddsModel(
     }
   }
 
-  const finalW = fitLogistic(rows, activeCols, undefined, 20);
+  const fullRates = buildFoldRates(rows);
+  const finalW = fitLogisticWithRates(rows, activeCols, fullRates, undefined, 20);
   const coefficients: Record<string, number> = {};
   for (let i = 0; i < activeCols.length; i++) {
     coefficients[activeCols[i]!] = round4(finalW[i + 1]!);
   }
 
-  const catSums = new Map<string, { sum: number; n: number }>();
-  for (const r of rows) {
-    const x = designVectorRaw(r, activeCols);
-    let z = 0;
-    for (let i = 0; i < x.length; i++) z += x[i]! * finalW[i]!;
-    const p = sigmoid(z);
-    const cur = catSums.get(r.category) ?? { sum: 0, n: 0 };
-    cur.sum += r.y - p;
-    cur.n += 1;
-    catSums.set(r.category, cur);
-  }
-  const categoryResidualMeans: Record<string, { mean: number; n: number }> = {};
-  for (const [cat, v] of catSums.entries()) {
-    categoryResidualMeans[cat] = { mean: round4(v.sum / v.n), n: v.n };
-  }
+  const catRates: Record<string, { s: number; n: number }> = {};
+  for (const [k, v] of fullRates.catMap.entries()) catRates[k] = v;
+  const chainRates: Record<string, { s: number; n: number }> = {};
+  for (const [k, v] of fullRates.chainMap.entries()) chainRates[k] = v;
 
   return {
-    dated_protocol_count: rows.length,
+    dated_protocol_count: datedCount,
+    total_protocol_count: rows.length,
     wf_eval_count: current.nWf,
     baseline_loo_brier: round4(baseline.looBrier),
     baseline_wf_brier: round4(baseline.wfBrier),
@@ -1107,8 +1220,11 @@ export function selectLaunchOddsModel(
     term_audits: termAudits,
     intercept: round4(finalW[0]!),
     coefficients,
-    category_residual_means: categoryResidualMeans,
-    category_shrink_k: CATEGORY_SHRINK_K,
-    use_category_shrink: useCatShrink,
+    base_rate: round4(fullRates.base),
+    cat_rates: catRates,
+    chain_rates: chainRates,
+    cat_shrink_k: ODDS_CAT_K,
+    chain_shrink_k: ODDS_CHAIN_K,
+    undated_impute_days: ODDS_UNDATED_DAYS,
   };
 }

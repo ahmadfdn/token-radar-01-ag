@@ -1,4 +1,5 @@
-import type { SnapshotAccounting } from './snapshotAccounting.ts';
+import type { SnapshotAccounting, SnapshotProtocol } from './snapshotAccounting.ts';
+import { isWrapperOrNonNative } from './snapshotAccounting.ts';
 import type {
   LaunchOddsModelResult,
   PeerComp,
@@ -6,9 +7,10 @@ import type {
   ValuationModelResult,
   ValuationTermContribution,
 } from './heldOutModelSelection.ts';
+import { scoreValuationProtocol } from './heldOutModelSelection.ts';
 import type { ProtocolLaunchOdds, SurvivorCurveSummary } from './launchOddsSurvivor.ts';
 import type { HonestValuationInterval, RangeHonestyAudit } from './rangeHonestyIntervals.ts';
-import type { CostedFarmPlan, FarmVerdict } from './costedFarmVerdicts.ts';
+import type { CostedFarmPlan, FarmStepItem, FarmVerdict } from './costedFarmVerdicts.ts';
 import type { WatchlistCoverageAudit } from './watchlistCoverage.ts';
 
 export interface RankedRadarRow {
@@ -30,9 +32,24 @@ export interface RankedRadarRow {
   verdict: FarmVerdict;
   verdict_reason: string;
   farm_assumptions: CostedFarmPlan['assumptions'];
+  step_items: FarmStepItem[];
   farm_steps: string[];
   term_contributions: ValuationTermContribution[];
   peer_comps: PeerComp[];
+}
+
+export interface LivePeerRow {
+  slug: string;
+  name: string;
+  symbol: string | null;
+  category: string;
+  chains: string[];
+  tvl_usd: number;
+  mcap_usd: number;
+  pred_usd: number;
+  err_factor: number;
+  mcap_to_tvl: number;
+  clean: boolean;
 }
 
 export interface DashboardPayload {
@@ -98,6 +115,7 @@ export interface DashboardPayload {
   };
   launch_model: {
     dated_protocol_count: number;
+    total_protocol_count: number;
     wf_eval_count: number;
     baseline_loo_brier: number;
     baseline_wf_brier: number;
@@ -117,6 +135,7 @@ export interface DashboardPayload {
   range_honesty: Omit<RangeHonestyAudit, 'std_residuals_sorted'>;
   coverage: WatchlistCoverageAudit;
   rows: RankedRadarRow[];
+  live_peers: LivePeerRow[];
 }
 
 export function buildDashboardPayload(
@@ -144,6 +163,35 @@ export function buildDashboardPayload(
   const chains = [...chainCounts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([c]) => c);
+
+  const asOfMs = Date.parse(`${accounting.as_of}T00:00:00Z`);
+  const looMap = new Map(
+    valuationModel.peer_scatter.map((p) => [p.slug, Math.pow(10, p.pred_log_mcap)]),
+  );
+  const livePeers: LivePeerRow[] = [...accounting.live_all_priced]
+    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || a.slug.localeCompare(b.slug))
+    .map((p: SnapshotProtocol) => {
+      const clean = !isWrapperOrNonNative(p);
+      const predUsd = Math.round(
+        looMap.get(p.slug) ??
+          Math.pow(10, scoreValuationProtocol(p, valuationModel, asOfMs).log10_pred),
+      );
+      const ratio = p.mcap_usd! / Math.max(1, predUsd);
+      const errFactor = Math.round(Math.max(ratio, 1 / Math.max(1e-6, ratio)) * 100) / 100;
+      return {
+        slug: p.slug,
+        name: p.name,
+        symbol: p.symbol,
+        category: p.category ?? 'Uncategorized',
+        chains: [...p.chains],
+        tvl_usd: p.tvl_usd,
+        mcap_usd: p.mcap_usd!,
+        pred_usd: predUsd,
+        err_factor: errFactor,
+        mcap_to_tvl: Math.round((p.mcap_usd! / Math.max(1, p.tvl_usd)) * 100) / 100,
+        clean,
+      };
+    });
 
   const { std_residuals_sorted: _omitRes, ...rangeSummary } = rangeHonesty;
 
@@ -210,6 +258,7 @@ export function buildDashboardPayload(
     },
     launch_model: {
       dated_protocol_count: launchModel.dated_protocol_count,
+      total_protocol_count: launchModel.total_protocol_count,
       wf_eval_count: launchModel.wf_eval_count,
       baseline_loo_brier: launchModel.baseline_loo_brier,
       baseline_wf_brier: launchModel.baseline_wf_brier,
@@ -229,6 +278,7 @@ export function buildDashboardPayload(
     range_honesty: rangeSummary,
     coverage,
     rows,
+    live_peers: livePeers,
   };
 }
 
